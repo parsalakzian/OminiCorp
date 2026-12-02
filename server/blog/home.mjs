@@ -1,7 +1,7 @@
 import { categoryName } from './categories.mjs';
 import { coverSize, sizeAttributes } from './image-markup.mjs';
 import { escape } from './escape.mjs';
-import { articlePath, coverSrc, listPath } from './render.mjs';
+import { articlePath, coverSrc, listPath, viewCount } from './render.mjs';
 
 export const latestArticleCount = 3;
 export const siteHomeImages = ['/assets/media/hero.webp', '/assets/media/logo.webp'];
@@ -22,7 +22,7 @@ export function renderLatestArticles(lang, items = [], categories = [], imageSiz
     const topic = categoryName(bySlug.get(item.section), lang);
     return `<article class="home-journal-card"><a href="${articlePath(lang, item)}" class="home-journal-link" aria-labelledby="home-journal-title-${item.id}">
       <div class="home-journal-cover"><img src="${escape(coverSrc(item))}" alt=""${sizeAttributes(coverSize(item, imageSize))} loading="lazy" decoding="async">${index === 0 ? `<span class="home-journal-badge">${c.latest}</span>` : ''}</div>
-      <div class="home-journal-copy"><div class="home-journal-meta">${topic ? `<span>${escape(topic)}</span>` : ''}<time datetime="${escape(item.published)}">${date.format(new Date(item.published))}</time></div>
+      <div class="home-journal-copy"><div class="home-journal-meta">${topic ? `<span>${escape(topic)}</span>` : ''}<time datetime="${escape(item.published)}">${date.format(new Date(item.published))}</time>${viewCount(lang, item.views)}</div>
         <h3 id="home-journal-title-${item.id}">${escape(article.title)}</h3><p>${escape(article.excerpt)}</p></div></a></article>`;
   };
   return `<section class="home-journal" aria-labelledby="home-journal-title"><div class="shell panel-section">

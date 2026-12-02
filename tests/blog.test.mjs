@@ -19,6 +19,7 @@ import { createAutomation, parseFeed } from '../server/blog/automation.mjs';
 import { createImageImporter } from '../server/blog/media-import.mjs';
 import { maxImageBytes, MediaError } from '../server/blog/media.mjs';
 import { renderArticle } from '../server/blog/render.mjs';
+import { articlePath } from '../server/blog/render.mjs';
 import { createBlog } from '../server/blog/routes.mjs';
 import { seed } from '../server/blog/seed.mjs';
 import { defaults, normalizeSource } from '../server/blog/schema.mjs';
@@ -296,7 +297,7 @@ test('existing SQLite journals migrate without replacing articles or settings; m
     store.setSettings({ ...defaults, mcp: true });
     store.close();
     const legacy = new DatabaseSync(path);
-    legacy.exec("DROP TABLE oauth_grant; DROP TABLE oauth_client; DROP TRIGGER article_category_insert; DROP TRIGGER article_category_update; DROP INDEX article_category; DROP TABLE categories; DROP TABLE article_media; DROP TABLE media; UPDATE articles SET payload=json_remove(payload,'$.cover'); PRAGMA user_version=1;");
+    legacy.exec("DROP TABLE oauth_grant; DROP TABLE oauth_client; DROP TRIGGER article_category_insert; DROP TRIGGER article_category_update; DROP INDEX article_category; DROP TABLE categories; DROP TABLE article_media; DROP TABLE media; UPDATE articles SET payload=json_remove(payload,'$.cover'); ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=1;");
     legacy.close();
     store = openBlog(path);
     assert.equal(store.getSettings().mcp, true);
@@ -1092,7 +1093,7 @@ test('migration from the previous OAuth schema preserves clients and live grant 
     store.oauth.putCode({ hash: key, client_id: 'prior-dcr', kind: 'code', expires: Date.now() + 60000, resource: origin + '/mcp', owner_hash: 'fixture-owner-hash', flow: 'old-flow' }, Date.now());
     store.close();
     const db = new DatabaseSync(file);
-    db.exec('ALTER TABLE oauth_client DROP COLUMN redirects; PRAGMA user_version=5;');
+    db.exec('ALTER TABLE oauth_client DROP COLUMN redirects; ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=5;');
     db.close();
     store = openBlog(file);
     try {
@@ -1115,7 +1116,7 @@ test('migration removes retired OAuth clients and their grants, adds default DCR
     store.setSettings({ ...store.getSettings(), mcpWrite: false, mcpPublish: false, mcpDcrCallbacks: ['https://partner.example/callback'] });
     store.close();
     const db = new DatabaseSync(file);
-    db.exec("UPDATE metadata SET value=json_set(value,'$.mcpChatGPT',true,'$.mcpCimdClient','old-client-doc') WHERE key='settings'; PRAGMA user_version=6;");
+    db.exec("UPDATE metadata SET value=json_set(value,'$.mcpChatGPT',true,'$.mcpCimdClient','old-client-doc') WHERE key='settings'; ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=6;");
     db.close();
     store = openBlog(file);
     try {
@@ -1126,6 +1127,80 @@ test('migration removes retired OAuth clients and their grants, adds default DCR
       assert.deepEqual(store.getSettings().mcpDcrCallbacks, [callback, 'https://partner.example/callback']);
       assert.equal(store.getSettings().mcpWrite, false);
       assert.equal(store.getSettings().mcpCimdClient, undefined);
+    } finally { store.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('public article views are shared between languages and exposed by the journal, admin, and MCP', async (t) => {
+  const { store, url } = await fixture(t, { mcp: true, mcpWrite: false });
+  const article = store.list().items[0];
+  const fa = articlePath('fa', article), en = articlePath('en', article);
+  const count = () => store.find(article.id).views;
+  assert.equal(count(), 0);
+  const first = await fetch(url + fa);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'private, no-store');
+  assert.match(await first.text(), /data-views="1">۱ بازدید/);
+  assert.match(await (await fetch(url + en)).text(), /data-views="2">2 views/);
+  const concurrent = await Promise.all(Array.from({ length: 6 }, () => fetch(url + en).then((res) => res.text())));
+  assert.deepEqual(concurrent.map((body) => Number(body.match(/data-views="(\d+)"/)[1])).sort((a, b) => a - b), [3, 4, 5, 6, 7, 8]);
+  for (const options of [{ method: 'HEAD' }, { headers: { 'sec-purpose': 'prefetch;prerender' } }, { headers: { 'user-agent': 'Googlebot' } }]) {
+    assert.equal((await fetch(url + en, options)).status, 200);
+  }
+  assert.match(await (await fetch(url + '/en/blog')).text(), /data-views="8">8 views/);
+  assert.match(await (await fetch(url + '/en.html')).text(), /data-views="8">8 views/);
+  assert.equal((await fetch(url + '/en/blog/not-an-article')).status, 404);
+  await (await fetch(url + '/sitemap.xml')).text();
+  const login = await submit(url, '/admin/login', { password: adminPassword });
+  const headers = { cookie: login.headers.get('set-cookie').split(';')[0] };
+  assert.doesNotMatch(await (await fetch(`${url}/admin/articles/${article.id}/preview/fa`, { headers })).text(), /data-views=/);
+  for (const path of ['/admin', `/admin/articles/${article.id}`]) {
+    const html = await (await fetch(url + path, { headers })).text();
+    assert.match(html, /data-views="8">۸ بازدید/);
+    if (path === '/admin') assert.match(html, /<strong>۸<\/strong><p>کل بازدید مقاله‌ها/);
+  }
+  const client = new Client({ name: 'view-counter-test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${mcpKey}` } } }));
+  try {
+    const list = await client.callTool({ name: 'list_articles', arguments: { lang: 'en' } });
+    const detail = await client.callTool({ name: 'get_article', arguments: { id: article.id } });
+    assert.equal(list.structuredContent.items.find(({ id }) => id === article.id).views, 8);
+    assert.equal(detail.structuredContent.article.views, 8);
+  } finally { await client.close(); }
+  assert.equal(count(), 8);
+  assert.equal(store.find(article.id).modified, article.modified);
+  assert.equal(store.save({ ...article, state: 'draft', views: 900 }, article.id).views, 8);
+  assert.equal((await fetch(url + en)).status, 404);
+  assert.equal(count(), 8);
+  assert.equal(store.recordView(article.id), undefined);
+  assert.equal(store.save(article, article.id).views, 8);
+  store.setSettings({ ...store.getSettings(), enabled: false });
+  assert.equal((await fetch(url + en)).status, 404);
+  assert.equal(count(), 8);
+});
+
+test('v7 article migration initializes zero, preserves article data, and persists counts across reopen', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'omini-views-'));
+  const file = join(dir, 'blog.sqlite');
+  try {
+    let store = openBlog(file);
+    const article = store.list().items[0];
+    store.close();
+    const legacy = new DatabaseSync(file);
+    legacy.exec('ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=7;');
+    legacy.close();
+    store = openBlog(file);
+    try {
+      assert.deepEqual(store.find(article.id), { ...article, views: 0 });
+      assert.equal(store.recordView(article.id), 1);
+      assert.equal(store.recordView(999999), undefined);
+    } finally { store.close(); }
+    store = openBlog(file);
+    try {
+      assert.equal(store.lookup('en', article.en.slug).views, 1);
+      assert.equal(store.totalViews(), 1);
+      assert.equal(store.remove(article.id), true);
+      assert.equal(store.totalViews(), 0);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

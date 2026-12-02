@@ -56,7 +56,11 @@ test('bilingual journal layout, filtering, search and reciprocal article links w
   await page.getByRole('link', { name: seed[0].en.title, exact: true }).click();
   await expect(page.locator('h1')).toHaveText(seed[0].en.title);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `http://127.0.0.1:4317/en/blog/${seed[0].en.slug}`);
+  const englishViews = Number(await page.locator('.article-header [data-views]').getAttribute('data-views'));
+  expect(englishViews).toBeGreaterThan(0);
   await page.getByRole('link', { name: 'فارسی', exact: true }).click();
+  await expect(page.locator('.article-header [data-views]')).toHaveAttribute('data-views', String(englishViews + 1));
+  await expect(page.locator('.article-header [data-views]')).toContainText('بازدید');
   await expect(page.locator('h1')).toHaveText(seed[0].fa.title);
   await responsive(page);
   expect(errors).toEqual([]);
@@ -65,6 +69,8 @@ test('bilingual journal layout, filtering, search and reciprocal article links w
 
 test('responsive desk writes both translations, publishes, updates settings and logs out', async ({ page }) => {
   await login(page);
+  await expect(page.getByText('کل بازدید مقاله‌ها', { exact: true })).toBeVisible();
+  await expect(page.locator('.desk-article-list [data-views]').first()).toBeVisible();
   await responsive(page);
   await page.getByRole('link', { name: 'دسته‌بندی‌ها', exact: true }).click();
   await page.getByRole('link', { name: 'ساخت دستهٔ جدید' }).click();

@@ -16,7 +16,7 @@ export function openBlog(path, { seedContent = true } = {}) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (![0, 1, 2, 3, 4, 5, 6, 7].includes(version)) { db.close(); throw new Error('Unsupported blog schema version'); }
+  if (![0, 1, 2, 3, 4, 5, 6, 7, 8].includes(version)) { db.close(); throw new Error('Unsupported blog schema version'); }
   if (!version) db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE articles (id INTEGER PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('draft','published')),
       section TEXT NOT NULL, fa_slug TEXT NOT NULL UNIQUE, en_slug TEXT NOT NULL UNIQUE,
@@ -56,13 +56,22 @@ export function openBlog(path, { seedContent = true } = {}) {
     } catch (error) { db.exec('ROLLBACK'); db.close(); throw error; }
   }
   const oauth = openOAuthStore(db, version);
+  if (version < 8) {
+    try {
+      db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE articles ADD COLUMN views INTEGER NOT NULL DEFAULT 0 CHECK(views >= 0);
+        PRAGMA user_version=8; COMMIT;`);
+    } catch (error) { db.exec('ROLLBACK'); db.close(); throw error; }
+  }
+  const incrementViews = db.prepare("UPDATE articles SET views=views+1 WHERE id=? AND state='published' RETURNING views");
+  const totalViews = db.prepare('SELECT COALESCE(SUM(views), 0) AS total FROM articles');
   const findCategory = (slug) => db.prepare('SELECT * FROM categories WHERE slug=?').get(slug);
   const categories = (admin = false) => db.prepare(`SELECT categories.*, (SELECT count(*) FROM articles
     WHERE section=categories.slug AND (?=1 OR state='published')) AS count FROM categories ORDER BY position, slug`).all(Number(admin));
   const mediaColumns = 'id, type, width, height, size, created';
   const mediaInfo = (row) => ({ ...row, url: mediaPath(row.id) });
   const mediaExists = db.prepare('SELECT 1 FROM media WHERE id=?');
-  const parse = (row) => row && ({ cover: null, ...JSON.parse(row.payload), id: row.id, published: row.published, modified: row.modified });
+  const parse = (row) => row && ({ cover: null, ...JSON.parse(row.payload), id: row.id, published: row.published, modified: row.modified, views: row.views });
   const find = (id) => parse(db.prepare('SELECT * FROM articles WHERE id=?').get(id));
   const sourceUrl = db.prepare('SELECT article_id FROM sources WHERE url=?');
   const titles = db.prepare('SELECT DISTINCT title_key FROM sources');
@@ -117,6 +126,8 @@ export function openBlog(path, { seedContent = true } = {}) {
 
   return {
     find, save, categories, findCategory,
+    recordView: (id) => incrementViews.get(id)?.views,
+    totalViews: () => totalViews.get().total,
     saveCategory(input, slug) {
       const value = categorySchema.parse(input);
       if (slug && slug !== value.slug) throw new CategoryError('A category slug cannot be changed.');

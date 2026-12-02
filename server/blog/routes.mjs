@@ -62,6 +62,14 @@ function aiSettingsData(params, stored) {
 const notices = { categorySaved: 'دسته ذخیره شد.', categoryRemoved: 'دسته حذف شد.', imageUploaded: 'تصویر بارگذاری شد.', imageRemoved: 'تصویر حذف شد.', saved: 'مقاله ذخیره شد.', removed: 'مقاله حذف شد.', waiting: 'تولید در حال انجام است؛ چند دقیقه بعد وضعیت را بررسی کنید.', disabled: 'تولید در تنظیمات خاموش است.', settings: 'تنظیمات ذخیره شد.', password: 'رمز تغییر کرد. دوباره وارد شوید.', revoked: 'توکن لغو شد؛ اتصال با آن دیگر ممکن نیست.' };
 const errorText = (error) => error instanceof CategoryError ? 'دستهٔ مقاله را از فهرست فعلی انتخاب کنید.' : error instanceof MediaError ? 'مسیر تصاویر را بررسی کنید. فقط تصویرهای موجود در کتابخانه مجازند.' : error.kind === 'slug-locked' ? 'نامک هر دو زبان پس از اولین انتشار ثابت است.' : error instanceof BlogConflict ? 'این نامک یا منبع قبلاً در مقالهٔ دیگری ثبت شده است.' : error instanceof ZodError ? `این ورودی‌ها را بررسی کنید: ${[...new Set(error.issues.map((entry) => entry.path.join('.')))].slice(0,12).join('، ')}` : 'ذخیره‌سازی انجام نشد.';
 
+// Skip speculative loads and recognizable crawlers without keeping visitor identifiers.
+function isArticleView(req) {
+  if (req.method !== 'GET') return false;
+  const { purpose = '', 'sec-purpose': secPurpose = '', 'user-agent': agent = '' } = req.headers;
+  return !/\b(?:prefetch|prerender|preview)\b/i.test(`${purpose} ${secPurpose}`) &&
+    !/bot|crawler|spider|slurp|facebookexternalhit/i.test(agent);
+}
+
 export function createBlog(options = {}) {
   const store = options.store || openBlog('data/blog.sqlite');
   const automation = options.automation || createAutomation(store, options.network);
@@ -220,7 +228,7 @@ export function createBlog(options = {}) {
         const state = ['draft', 'published'].includes(url.searchParams.get('state')) ? url.searchParams.get('state') : '';
         const categories = store.categories(true);
         const section = categories.find(({ slug }) => slug === url.searchParams.get('section'))?.slug || '';
-        return html(req, res, 200, dashboard({ origin, csrf, ...store.list({ admin: true, page, size: 20, query, state, section, bilingual: true }), query, state, section, categories, articleCount: store.list({ admin: true, size: 1 }).total, published: store.list({ size: 1 }).total, run: store.getRun(), settings: status, notice: issue, page }));
+        return html(req, res, 200, dashboard({ origin, csrf, ...store.list({ admin: true, page, size: 20, query, state, section, bilingual: true }), query, state, section, categories, totalViews: store.totalViews(), articleCount: store.list({ admin: true, size: 1 }).total, published: store.list({ size: 1 }).total, run: store.getRun(), settings: status, notice: issue, page }));
       }
       const preview = path.match(/^\/admin\/articles\/([1-9]\d{0,8})\/preview\/(fa|en)$/);
       if (preview) {
@@ -410,6 +418,9 @@ export function createBlog(options = {}) {
       try { name = decodeURIComponent(blog[3]); } catch { return publicHtml(req, res, 404, renderMissing(lang, origin)); }
       const item = slug.safeParse(name).success && store.lookup(lang, name);
       if (!item) return publicHtml(req, res, 404, renderMissing(lang, origin));
+      // Serve article navigations from Node even behind a caching proxy.
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (isArticleView(req)) item.views = store.recordView(item.id) ?? item.views;
       const same = store.list({ lang, section: item.section, size: 4 }).items.filter((other) => other.id !== item.id);
       const more = store.list({ lang, size: 4 }).items.filter((other) => other.id !== item.id && !same.some((entry) => entry.id === other.id));
       if (item.cover?.src.startsWith('https://')) allowExternalCovers(res);
