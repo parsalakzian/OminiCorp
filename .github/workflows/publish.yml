@@ -48,6 +48,8 @@ jobs:
           curl -fsS http://127.0.0.1:8080/blog | grep 'rel="canonical"'
           curl -fsS http://127.0.0.1:8080/en/blog/category/security | grep '<h1>Security</h1>'
           curl -fsS http://127.0.0.1:8080/en/blog/first-ai-workflow | grep 'BlogPosting'
+          curl -fsSI http://127.0.0.1:8080/en/blog/first-ai-workflow | grep -i 'cache-control: private, no-store'
+          curl -fsS http://127.0.0.1:8080/en/blog/first-ai-workflow | grep 'data-views="2">2 views'
           curl -fsS http://127.0.0.1:8080/sitemap.xml | grep 'hreflang="en"'
           curl -fsS http://127.0.0.1:8080/sitemap.xml | grep '<image:loc>'
           curl -fsS http://127.0.0.1:8080/sitemap.xml | grep '<priority>1.0000</priority>'

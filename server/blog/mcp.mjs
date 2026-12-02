@@ -20,11 +20,11 @@ export async function handleMcp(request, body, { store, automation, importImage,
   });
   function writeAllowed() { const state = store.getSettings(); return state.mcp && state.mcpWrite && canWrite(); }
   function publishAllowed() { return writeAllowed() && store.getSettings().mcpPublish && canPublish(); }
-  register('list_articles', 'List journal articles with Persian and English metadata. Drafts are only available when MCP write access is enabled.', z.object({ lang: z.enum(['fa', 'en']).default('fa'), query: z.string().max(100).default(''), section: categorySlug.optional(), state: z.enum(['draft', 'published']).optional(), page: z.number().int().min(1).max(10000).default(1) }), readOnly, ({ lang, query, section, state, page }) => {
+  register('list_articles', 'List journal articles with Persian and English metadata and their combined page views (`views`). Drafts are only available when MCP write access is enabled.', z.object({ lang: z.enum(['fa', 'en']).default('fa'), query: z.string().max(100).default(''), section: categorySlug.optional(), state: z.enum(['draft', 'published']).optional(), page: z.number().int().min(1).max(10000).default(1) }), readOnly, ({ lang, query, section, state, page }) => {
     const { items, total } = store.list({ lang, query, section, state, page, size: 15, admin: writeAllowed() });
     return result({ total, page, items: items.map(({ fa, en, ...item }) => ({ ...item, fa: { ...fa, body: undefined }, en: { ...en, body: undefined } })) });
   });
-  register('get_article', 'Read both complete language versions of an article and its SEO and publication details.', z.object({ id }), readOnly, (input) => {
+  register('get_article', 'Read both complete language versions of an article and its SEO, publication details and combined page views (`views`).', z.object({ id }), readOnly, (input) => {
     const item = store.find(input.id);
     return item && (item.state === 'published' || writeAllowed()) ? result({ article: item }) : problem('Article not found.');
   });

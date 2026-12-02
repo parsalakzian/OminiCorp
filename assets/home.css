@@ -254,7 +254,8 @@ dialog p { color: var(--muted); margin-block-start: 8px; }
 .home-journal-badge { position: absolute; inset: 10px auto auto; inset-inline-start: 10px; padding: 3px 9px; border: 1px solid #a9d57755; border-radius: 6px; color: var(--lime); background: #0b160fea; font-size: 12px; font-weight: 750; }
 .home-journal-copy { display: grid; gap: 8px; padding: clamp(13px, 1.7vw, 22px); }
 .home-journal-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; color: var(--muted); font-size: .78rem; }
-.home-journal-meta span { color: var(--cyan); }
+.home-journal-meta span:not(.journal-views) { color: var(--cyan); }
+.home-journal-meta .journal-views { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .home-journal-copy h3 { font-size: clamp(17px, 1.8vw, 25px); line-height: 1.35; overflow-wrap: anywhere; }
 .home-journal-copy p { font-size: .9rem; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 @media (max-width: 870px) { .home-journal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
