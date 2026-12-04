@@ -70,6 +70,17 @@ test('bilingual journal layout, filtering, search and reciprocal article links w
 test('responsive desk writes both translations, publishes, updates settings and logs out', async ({ page }) => {
   await login(page);
   await expect(page.getByText('کل بازدید مقاله‌ها', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'آمار بازدید', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'آمار بازدید', exact: true })).toBeVisible();
+  await expect(page.locator('.analytics-chart')).toHaveCount(2);
+  await expect(page.locator('[data-analytics-days="7"] tr')).toHaveCount(7);
+  const month = page.locator('section[aria-labelledby="period-30"]');
+  await month.locator('summary').click();
+  await expect(month.locator('[data-analytics-days="30"] tr')).toHaveCount(30);
+  await page.getByRole('navigation', { name: 'بازهٔ گزارش کشورها' }).getByRole('link', { name: '۳۰ روز اخیر' }).click();
+  await expect(page).toHaveURL(/period=30#analytics-countries$/);
+  await responsive(page);
+  await page.getByRole('link', { name: 'مدیریت مقاله‌ها', exact: true }).click();
   await expect(page.locator('.desk-article-list [data-views]').first()).toBeVisible();
   await responsive(page);
   await page.getByRole('link', { name: 'دسته‌بندی‌ها', exact: true }).click();
