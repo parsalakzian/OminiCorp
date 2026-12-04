@@ -1,3 +1,4 @@
+import { utcDay, viewReport } from '../server/blog/analytics.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { request } from 'node:http';
@@ -30,6 +31,9 @@ const mcpKey = 'test-fixture-mcp-bearer-long-enough-not-secret';
 const adminPassword = 'editorial-test-fixture-not-secret';
 const date = Date.parse('2026-11-20T12:00:00Z');
 const clone = () => structuredClone(seed[0]);
+
+const removeAnalyticsSchema = (db) => db.exec(`ALTER TABLE articles DROP COLUMN views_fa;
+  ALTER TABLE articles DROP COLUMN views_en; DROP TABLE daily_article_views; DELETE FROM metadata WHERE key='analyticsSince';`);
 
 async function fixture(t, settings = {}, options = {}) {
   const store = openBlog(':memory:');
@@ -297,6 +301,7 @@ test('existing SQLite journals migrate without replacing articles or settings; m
     store.setSettings({ ...defaults, mcp: true });
     store.close();
     const legacy = new DatabaseSync(path);
+    removeAnalyticsSchema(legacy);
     legacy.exec("DROP TABLE oauth_grant; DROP TABLE oauth_client; DROP TRIGGER article_category_insert; DROP TRIGGER article_category_update; DROP INDEX article_category; DROP TABLE categories; DROP TABLE article_media; DROP TABLE media; UPDATE articles SET payload=json_remove(payload,'$.cover'); ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=1;");
     legacy.close();
     store = openBlog(path);
@@ -1093,6 +1098,7 @@ test('migration from the previous OAuth schema preserves clients and live grant 
     store.oauth.putCode({ hash: key, client_id: 'prior-dcr', kind: 'code', expires: Date.now() + 60000, resource: origin + '/mcp', owner_hash: 'fixture-owner-hash', flow: 'old-flow' }, Date.now());
     store.close();
     const db = new DatabaseSync(file);
+    removeAnalyticsSchema(db);
     db.exec('ALTER TABLE oauth_client DROP COLUMN redirects; ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=5;');
     db.close();
     store = openBlog(file);
@@ -1116,6 +1122,7 @@ test('migration removes retired OAuth clients and their grants, adds default DCR
     store.setSettings({ ...store.getSettings(), mcpWrite: false, mcpPublish: false, mcpDcrCallbacks: ['https://partner.example/callback'] });
     store.close();
     const db = new DatabaseSync(file);
+    removeAnalyticsSchema(db);
     db.exec("UPDATE metadata SET value=json_set(value,'$.mcpChatGPT',true,'$.mcpCimdClient','old-client-doc') WHERE key='settings'; ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=6;");
     db.close();
     store = openBlog(file);
@@ -1157,6 +1164,7 @@ test('public article views are shared between languages and exposed by the journ
   for (const path of ['/admin', `/admin/articles/${article.id}`]) {
     const html = await (await fetch(url + path, { headers })).text();
     assert.match(html, /data-views="8">۸ بازدید/);
+    assert.match(html, /فارسی ۱ · انگلیسی ۷/);
     if (path === '/admin') assert.match(html, /<strong>۸<\/strong><p>کل بازدید مقاله‌ها/);
   }
   const client = new Client({ name: 'view-counter-test', version: '1.0.0' });
@@ -1166,13 +1174,15 @@ test('public article views are shared between languages and exposed by the journ
     const detail = await client.callTool({ name: 'get_article', arguments: { id: article.id } });
     assert.equal(list.structuredContent.items.find(({ id }) => id === article.id).views, 8);
     assert.equal(detail.structuredContent.article.views, 8);
+    assert.deepEqual(detail.structuredContent.article.viewsByLanguage, { fa: 1, en: 7, unclassified: 0 });
   } finally { await client.close(); }
   assert.equal(count(), 8);
+  assert.deepEqual({ ...store.analytics.days(utcDay(), utcDay())[0] }, { day: utcDay(), fa: 1, en: 7 });
   assert.equal(store.find(article.id).modified, article.modified);
   assert.equal(store.save({ ...article, state: 'draft', views: 900 }, article.id).views, 8);
   assert.equal((await fetch(url + en)).status, 404);
   assert.equal(count(), 8);
-  assert.equal(store.recordView(article.id), undefined);
+  assert.equal(store.recordView(article.id, 'en'), undefined);
   assert.equal(store.save(article, article.id).views, 8);
   store.setSettings({ ...store.getSettings(), enabled: false });
   assert.equal((await fetch(url + en)).status, 404);
@@ -1187,20 +1197,92 @@ test('v7 article migration initializes zero, preserves article data, and persist
     const article = store.list().items[0];
     store.close();
     const legacy = new DatabaseSync(file);
+    removeAnalyticsSchema(legacy);
     legacy.exec('ALTER TABLE articles DROP COLUMN views; PRAGMA user_version=7;');
     legacy.close();
     store = openBlog(file);
     try {
       assert.deepEqual(store.find(article.id), { ...article, views: 0 });
-      assert.equal(store.recordView(article.id), 1);
-      assert.equal(store.recordView(999999), undefined);
+      assert.equal(store.recordView(article.id, 'en'), 1);
+      assert.equal(store.recordView(999999, 'en'), undefined);
     } finally { store.close(); }
     store = openBlog(file);
     try {
       assert.equal(store.lookup('en', article.en.slug).views, 1);
-      assert.equal(store.totalViews(), 1);
+      assert.equal(store.viewTotals().total, 1);
       assert.equal(store.remove(article.id), true);
-      assert.equal(store.totalViews(), 0);
+      assert.equal(store.viewTotals().total, 0);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('v8 keeps historic views unclassified; daily windows, country breakdown and restart preserve tracked views', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'omini-analytics-'));
+  const file = join(dir, 'blog.sqlite');
+  try {
+    let store = openBlog(file);
+    const id = store.list().items[0].id;
+    store.close();
+    const legacy = new DatabaseSync(file);
+    removeAnalyticsSchema(legacy);
+    legacy.prepare('UPDATE articles SET views=12 WHERE id=?').run(id);
+    legacy.exec('PRAGMA user_version=8');
+    legacy.close();
+    store = openBlog(file);
+    const now = Date.parse('2026-11-20T12:00:00Z');
+    const record = (daysAgo, lang, country) => store.recordView(id, lang, country, now - daysAgo * 86400000);
+    try {
+      assert.deepEqual(store.find(id).viewsByLanguage, { fa: 0, en: 0, unclassified: 12 });
+      for (const [day, lang, country] of [[0, 'fa', 'DE'], [0, 'en', 'DE'], [1, 'en', 'ZZ'], [6, 'fa', 'IR'], [7, 'en', 'DE'], [14, 'fa', 'IR'], [29, 'en', 'DE'], [30, 'fa', 'US'], [59, 'en', 'ZZ'], [60, 'fa', 'US']]) record(day, lang, country);
+    } finally { store.close(); }
+    store = openBlog(file);
+    try {
+      assert.equal(store.find(id).views, 22);
+      assert.deepEqual(store.find(id).viewsByLanguage, { fa: 5, en: 5, unclassified: 12 });
+      const report = viewReport(store.analytics, 7, now);
+      assert.deepEqual({ ...report.today }, { day: '2026-11-20', fa: 1, en: 1 });
+      assert.deepEqual({ ...report.yesterday }, { day: '2026-11-19', fa: 0, en: 1 });
+      assert.deepEqual(report.periods.map(({ totals, previousTotals }) => [totals, previousTotals]), [[{ fa: 2, en: 2 }, { fa: 0, en: 1 }], [{ fa: 3, en: 4 }, { fa: 1, en: 1 }]]);
+      assert.deepEqual(report.countries.map(({ country }) => country), ['DE', 'IR', 'ZZ']);
+      assert.deepEqual(viewReport(store.analytics, 30, now).countries.map(({ country, fa, en }) => [country, fa, en]), [['DE', 1, 3], ['IR', 2, 0], ['ZZ', 0, 1]]);
+      assert.equal(report.periods[0].current[2].fa, 0);
+      store.remove(id);
+      assert.equal(store.viewTotals().total, 0);
+      assert.deepEqual(viewReport(store.analytics, 7, now).periods[0].totals, { fa: 2, en: 2 });
+    } finally { store.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('analytics and geography configuration require an admin; only authenticated proxy headers classify a visit', async (t) => {
+  const { store, url } = await fixture(t);
+  const page = '/admin/analytics';
+  assert.equal((await fetch(url + page, { redirect: 'manual' })).headers.get('location'), '/admin/login');
+  const login = await submit(url, '/admin/login', { password: adminPassword });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = () => fetch(url + page + '?period=30', { headers: { cookie } });
+  const empty = await (await get()).text();
+  assert.match(empty, /در این بازه هنوز بازدیدی ثبت نشده است/);
+  assert.match(empty, /data-analytics-days="7"/);
+  assert.match(empty, /data-analytics-days="30"/);
+  const csrf = empty.match(/name="csrf" value="([^"]+)"/)[1];
+  const geoKey = 'a'.repeat(43);
+  assert.equal((await submit(url, page + '/geo', { geoKey }, { cookie })).status, 403);
+  assert.equal((await submit(url, page + '/geo', { csrf, geoKey: 'too-short' }, { cookie })).status, 422);
+  assert.equal((await submit(url, page + '/geo', { csrf, geoKey }, { cookie })).status, 303);
+  assert.equal(store.getSystem().geoHash, tokenHash(geoKey));
+  const article = store.list().items[0];
+  for (const [lang, region, key] of [['fa','IR',geoKey], ['en','de',geoKey], ['en','GB','b'.repeat(43)], ['fa','US, DE',geoKey], ['fa','XX',geoKey], ['en','FR',undefined]]) {
+    const headers = { 'X-Omini-Country': region, ...(key ? { 'X-Omini-Geo-Key': key } : {}) };
+    assert.equal((await fetch(url + articlePath(lang, article), { headers })).status, 200);
+  }
+  const stats = await (await get()).text();
+  assert.match(stats, /کشور بازدیدها/);
+  assert.match(stats, /<bdi>DE<\/bdi>/);
+  assert.match(stats, /<bdi>IR<\/bdi>/);
+  assert.match(stats, /نامشخص/);
+  assert.doesNotMatch(stats, /<bdi>(GB|US|XX|FR)<\/bdi>/);
+  assert.ok(!stats.includes(geoKey));
+  assert.equal((await submit(url, page + '/geo', { csrf, disable: 'on' }, { cookie })).status, 303);
+  const day = utcDay();
+  assert.deepEqual(store.analytics.countries(day, day).map(({ country, fa, en }) => [country, fa, en]), [['ZZ', 2, 2], ['DE', 0, 1], ['IR', 1, 0]]);
 });

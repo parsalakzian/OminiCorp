@@ -1,3 +1,5 @@
+import { analyticsPage } from './analytics-admin.mjs';
+import { analyticsPath, analyticsPeriods, updateGeoKey, viewCountry, viewReport } from './analytics.mjs';
 import { maxDcrCallbacks } from './oauth-registration.mjs';
 import { callbackList, manualClient } from './oauth-clients.mjs';
 import { accessFromForm, accessModes, accessMode } from './mcp-access.mjs';
@@ -188,6 +190,11 @@ export function createBlog(options = {}) {
       return redirect(res, '/admin/login');
     }
     const csrf = session.csrf;
+    const analytics = (code = 200, error) => {
+      const period = Number(url.searchParams.get('period'));
+      const report = viewReport(store.analytics, analyticsPeriods.includes(period) ? period : analyticsPeriods[0]);
+      return html(req, res, code, analyticsPage({ origin, csrf, report, geoEnabled: Boolean(system.geoHash), error, saved: url.searchParams.get('saved') === '1' }));
+    };
     const note = url.searchParams.get('notice');
     const issue = Object.hasOwn(notices, note) ? notices[note] : undefined;
     const status = store.getSettings();
@@ -218,6 +225,7 @@ export function createBlog(options = {}) {
     const item = id && store.find(id);
     if (id && !item) return res.writeHead(404).end();
     if (method === 'GET' || method === 'HEAD') {
+      if (path === analyticsPath) return analytics();
       if (path === '/admin/categories') return html(req, res, 200, categoriesPage({ origin, csrf, categories: store.categories(true), notice: issue }));
       if (categoryMatch?.[2]) return html(req, res, 200, confirmCategoryDelete({ origin, csrf, entry: category }));
       if (category || path === '/admin/categories/new') return html(req, res, 200, categoryEditor({ origin, csrf, entry: category || undefined, slug: categoryKey }));
@@ -228,7 +236,7 @@ export function createBlog(options = {}) {
         const state = ['draft', 'published'].includes(url.searchParams.get('state')) ? url.searchParams.get('state') : '';
         const categories = store.categories(true);
         const section = categories.find(({ slug }) => slug === url.searchParams.get('section'))?.slug || '';
-        return html(req, res, 200, dashboard({ origin, csrf, ...store.list({ admin: true, page, size: 20, query, state, section, bilingual: true }), query, state, section, categories, totalViews: store.totalViews(), articleCount: store.list({ admin: true, size: 1 }).total, published: store.list({ size: 1 }).total, run: store.getRun(), settings: status, notice: issue, page }));
+        return html(req, res, 200, dashboard({ origin, csrf, ...store.list({ admin: true, page, size: 20, query, state, section, bilingual: true }), query, state, section, categories, viewTotals: store.viewTotals(), articleCount: store.list({ admin: true, size: 1 }).total, published: store.list({ size: 1 }).total, run: store.getRun(), settings: status, notice: issue, page }));
       }
       const preview = path.match(/^\/admin\/articles\/([1-9]\d{0,8})\/preview\/(fa|en)$/);
       if (preview) {
@@ -318,6 +326,12 @@ export function createBlog(options = {}) {
         return html(req, res, 409, categoryEditor({ origin, csrf, slug: categoryKey, entry: { ...input, slug: categoryKey || input.slug }, error: 'نامک تکراری یا تغییرناپذیر است، یا سقف تعداد دسته‌ها پر شده است.' }));
       }
       return redirect(res, '/admin/categories?notice=categorySaved');
+    }
+    if (path === `${analyticsPath}/geo`) {
+      let geoHash;
+      try { geoHash = updateGeoKey(params); } catch { return analytics(422, 'کلید باید دقیقاً ۴۳ نویسهٔ Base64url باشد.'); }
+      store.setSystem({ ...store.getSystem(), geoHash });
+      return redirect(res, `${analyticsPath}?saved=1#analytics-countries`);
     }
     if (path === '/admin/logout') { sessions.delete(token); setCookie(res, '', 0, origin); return redirect(res, '/admin/login'); }
     if (path === '/admin/system') {
@@ -420,7 +434,7 @@ export function createBlog(options = {}) {
       if (!item) return publicHtml(req, res, 404, renderMissing(lang, origin));
       // Serve article navigations from Node even behind a caching proxy.
       res.setHeader('Cache-Control', 'private, no-store');
-      if (isArticleView(req)) item.views = store.recordView(item.id) ?? item.views;
+      if (isArticleView(req)) item.views = store.recordView(item.id, lang, viewCountry(req.headers, store.getSystem().geoHash)) ?? item.views;
       const same = store.list({ lang, section: item.section, size: 4 }).items.filter((other) => other.id !== item.id);
       const more = store.list({ lang, size: 4 }).items.filter((other) => other.id !== item.id && !same.some((entry) => entry.id === other.id));
       if (item.cover?.src.startsWith('https://')) allowExternalCovers(res);

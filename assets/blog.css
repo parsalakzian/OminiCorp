@@ -227,3 +227,26 @@ a.page-step:hover { border-color: var(--lime); color: var(--lime); }
 .mcp-permission-box { border: 1px solid var(--line); border-radius: 9px; padding: 9px; min-width: 0; }
 .mcp-empty { display: grid; gap: 10px; justify-items: start; }
 @media (max-width: 780px) { .mcp-new-layout { grid-template-columns: 1fr; } }
+
+/* Journal view analytics */
+.desk-views-breakdown { color: var(--muted); font-size: .8rem; }
+.analytics-daily, .analytics-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.analytics-metric strong { color: var(--lime); font-size: clamp(22px, 4vw, 42px); overflow-wrap: anywhere; }
+.analytics-section { display: grid; gap: 12px; }
+.analytics-summary > div { background: #0a120e; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.analytics-summary dt, .analytics-axis { color: var(--muted); font-size: .8rem; }
+.analytics-summary dd:nth-child(2) { color: var(--lime); font-weight: 700; }
+.analytics-legend, .analytics-axis { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.analytics-axis { justify-content: space-between; }
+.analytics-legend span::before { content: ''; display: inline-block; width: .75em; height: .75em; border-radius: 2px; margin-inline-end: .5em; background: var(--lime); }
+.analytics-legend span + span::before { background: #8baed0; }
+.analytics-chart { display: block; width: 100%; height: auto; }
+.analytics-current { fill: var(--lime); }
+.analytics-previous { fill: #8baed0; }
+.analytics-gridlines { stroke: #34483e; }
+.analytics-section summary { cursor: pointer; color: var(--lime); }
+.analytics-section details form { margin-block-start: 10px; }
+.analytics-table table { width: 100%; border-collapse: collapse; text-align: start; font-size: .88rem; }
+.analytics-table th, .analytics-table td { border-block-end: 1px solid var(--line); padding: 7px 5px; text-align: start; overflow-wrap: anywhere; }
+.analytics-table thead th { color: var(--cyan); }
+@media (max-width: 479px) { .analytics-table table { font-size: .75rem; } }
